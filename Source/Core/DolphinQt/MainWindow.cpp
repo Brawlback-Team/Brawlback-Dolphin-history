@@ -173,6 +173,13 @@ static void InstallSignalHandler()
 }
 #endif
 
+static void SetManagedDefaultIso(const std::string& path)
+{
+  Config::SetBase(Config::MAIN_DEFAULT_ISO, path);
+  Config::SetCurrent(Config::MAIN_DEFAULT_ISO, path);
+  Config::Save();
+}
+
 static WindowSystemType GetWindowSystemType()
 {
   // Determine WSI type based on Qt platform.
@@ -2113,7 +2120,7 @@ void MainWindow::StartManagedNetPlay()
         FailManagedSession("The configured Project+ files are missing");
         return;
       }
-      Config::SetCurrent(Config::MAIN_DEFAULT_ISO, *brawl_iso_path);
+      SetManagedDefaultIso(*brawl_iso_path);
       sd_card_path = *project_plus_sd_path;
       launch_path =
           Rollback::GetNetplayReplayGameID().rfind("RSB", 0) == 0 ?
@@ -2129,7 +2136,7 @@ void MainWindow::StartManagedNetPlay()
         return;
       }
       launch_path = *brawl_iso_path;
-      Config::SetCurrent(Config::MAIN_DEFAULT_ISO, *brawl_iso_path);
+      SetManagedDefaultIso(*brawl_iso_path);
     }
     else if (game->rfind("dolphin:", 0) == 0 && custom_game_path && File::Exists(*custom_game_path))
     {
@@ -2249,7 +2256,7 @@ void MainWindow::StartManagedNetPlay()
       return;
     }
 
-    Config::SetCurrent(Config::MAIN_DEFAULT_ISO, *brawl_iso_path);
+    SetManagedDefaultIso(*brawl_iso_path);
     Config::SetCurrent(Config::MAIN_WII_SD_CARD, sd_card_path.has_value());
     Config::SetCurrent(Config::MAIN_WII_SD_CARD_ENABLE_FOLDER_SYNC, false);
     Config::SetCurrent(Config::MAIN_WII_SD_CARD_IMAGE_PATH, sd_card_path.value_or(""));
@@ -2257,15 +2264,8 @@ void MainWindow::StartManagedNetPlay()
     Config::SetCurrent(Config::MAIN_REPLAY_PLAYBACK_PROJECT_PLUS, project_plus);
     Config::SetCurrent(Config::NETPLAY_BRAWL_MUSIC_OFF, disable_project_plus_music);
     File::SetUserPath(F_WIISDCARDIMAGE_IDX, sd_card_path.value_or(""));
-    // Replay-menu navigation is generated internally and must not depend on a physical adapter or
-    // the user's persistent port configuration.
-    for (int port = 0; port < SerialInterface::MAX_SI_CHANNELS; ++port)
-    {
-      Config::SetCurrent(Config::GetInfoForSIDevice(port),
-                         port == 0 ? SerialInterface::SIDEVICE_GC_CONTROLLER :
-                                     SerialInterface::SIDEVICE_NONE);
-      Config::SetCurrent(Config::GetInfoForWiimoteSource(port), WiimoteSource::None);
-    }
+    // Preserve the user's controller configuration. Replay-menu navigation is layered over P1's
+    // live input by both the emulated-controller and GameCube-adapter SI devices.
     auto boot_session_data = std::make_unique<BootSessionData>();
     boot_session_data->SetBrawlReplay(*replay_path, project_plus);
     ReportManagedStatus("preparing");
@@ -2589,7 +2589,7 @@ void MainWindow::StartManagedNetPlay()
       m_managed_session.reset();
       return;
     }
-    Config::SetCurrent(Config::MAIN_DEFAULT_ISO, m_managed_session->brawl_iso_path);
+    SetManagedDefaultIso(m_managed_session->brawl_iso_path);
     Config::SetCurrent(Config::MAIN_NETPLAY_REPLAY_GAME, "Project+");
     game_path = File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "Project+ Netplay Launcher.dol";
     NOTICE_LOG_FMT(NETPLAY,
@@ -2623,7 +2623,7 @@ void MainWindow::StartManagedNetPlay()
       m_managed_session.reset();
       return;
     }
-    Config::SetCurrent(Config::MAIN_DEFAULT_ISO, m_managed_session->brawl_iso_path);
+    SetManagedDefaultIso(m_managed_session->brawl_iso_path);
     Config::SetCurrent(Config::MAIN_NETPLAY_REPLAY_GAME, "Brawl");
     game_path = File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Netplay Launcher.dol";
     if (m_managed_session->sd_card_path.empty() || !File::Exists(m_managed_session->sd_card_path))
@@ -2721,7 +2721,10 @@ void MainWindow::StartManagedNetPlay()
   if (m_managed_session->seat == 1)
   {
     Settings::Instance().ResetNetPlayServer(new NetPlay::NetPlayServer(
-        0, false, m_netplay_dialog, NetPlay::NetTraversalConfig{false, {}, 0, 0}));
+        0, false, m_netplay_dialog, NetPlay::NetTraversalConfig{false, {}, 0, 0},
+        NetPlay::ManagedNetPlayHostConfig{m_managed_session->match_id,
+                                         m_managed_session->player_ids,
+                                         m_managed_session->session_fingerprint}));
     const auto server = Settings::Instance().GetNetPlayServer();
     if (!server || !server->is_connected)
     {
@@ -2729,8 +2732,6 @@ void MainWindow::StartManagedNetPlay()
       NetPlayQuit();
       return;
     }
-    server->SetManagedPlayers(m_managed_session->match_id, m_managed_session->player_ids,
-                              m_managed_session->session_fingerprint);
     server->SetManagedGeckoCodesPath(m_managed_session->gecko_codes_path);
     server->ChangeGame(selected_game.GetSyncIdentifier(),
                        m_game_list->GetNetPlayName(selected_game));
@@ -3299,8 +3300,11 @@ void MainWindow::OnStopRecording()
           m_managed_session->replay_output_path + DIR_SEP "Netplay" DIR_SEP;
       if (File::CreateFullPath(directory))
       {
-        const std::string replay_path = directory + m_managed_session->match_id + "-p" +
-                                        std::to_string(m_managed_session->seat) + ".npr";
+        const std::string players = Config::Get(Config::MAIN_NETPLAY_REPLAY_PLAYERS);
+        const std::string replay_path =
+            directory + m_managed_session->match_id + "-p" +
+            std::to_string(m_managed_session->seat) + (players.empty() ? "" : " " + players) +
+            ".npr";
         saved = Rollback::SaveNetplayReplay(replay_path);
         if (saved)
           INFO_LOG_FMT(NETPLAY, "Saved managed Netplay Replay to {}", replay_path);
